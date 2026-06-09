@@ -55,6 +55,7 @@ interface AppState {
   setActiveProject: (id: string | null) => void;
   addIconsToProject: (projectId: string, iconIds: string[]) => void;
   removeIconFromProject: (projectId: string, iconId: string) => void;
+  reorderProjectIcons: (projectId: string, iconIds: string[]) => void;
 
   getIconsInProject: (projectId: string) => Promise<{
     items: IconItem[];
@@ -245,6 +246,22 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? {
               ...p,
               iconIds: p.iconIds.filter((id) => id !== iconId),
+              updatedAt: Date.now(),
+            }
+          : p
+      );
+      saveToStorage(newProjects, state.icons);
+      return { projects: newProjects };
+    });
+  },
+
+  reorderProjectIcons: (projectId, iconIds) => {
+    set((state) => {
+      const newProjects = state.projects.map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              iconIds,
               updatedAt: Date.now(),
             }
           : p

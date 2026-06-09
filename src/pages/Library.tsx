@@ -17,6 +17,8 @@ import {
   AlertCircle,
   RefreshCw,
   AlertTriangle,
+  ChevronLeft,
+  GripVertical,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppStore } from '@/store/useAppStore';
@@ -24,10 +26,13 @@ import { createIconItemsFromFiles, formatDate, cn } from '@/utils';
 import { useToast } from '@/components/Toast';
 import type { IconItem, Project } from '@/types';
 
+const ICONS_PER_PAGE = 48;
+
 export default function Library() {
   const navigate = useNavigate();
   const toast = useToast();
   const inputRef = useRef<HTMLInputElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -40,6 +45,12 @@ export default function Library() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadStats, setLoadStats] = useState<{ total: number; loaded: number; failed: number } | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [draggedIds, setDraggedIds] = useState<Set<string>>(new Set());
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragOverPage, setDragOverPage] = useState<number | null>(null);
+  const lastSelectedIndex = useRef<number | null>(null);
 
   const {
     projects,
@@ -54,6 +65,7 @@ export default function Library() {
     getIconsInProject,
     setGeneratorIcons,
     updateSpriteConfig,
+    reorderProjectIcons,
   } = useAppStore();
 
   const activeProject = useMemo(
@@ -119,11 +131,24 @@ export default function Library() {
     return () => { cancelled = true; };
   }, [activeProjectId, getIconsInProject, loadAttempt, toast]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+    setSelectedIconIds(new Set());
+    lastSelectedIndex.current = null;
+  }, [activeProjectId, searchQuery]);
+
   const filteredIcons = useMemo(() => {
     if (!searchQuery.trim()) return projectIcons;
     const q = searchQuery.toLowerCase();
     return projectIcons.filter((i) => i.name.toLowerCase().includes(q));
   }, [projectIcons, searchQuery]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredIcons.length / ICONS_PER_PAGE));
+
+  const currentPageIcons = useMemo(() => {
+    const start = (currentPage - 1) * ICONS_PER_PAGE;
+    return filteredIcons.slice(start, start + ICONS_PER_PAGE);
+  }, [filteredIcons, currentPage]);
 
   const handleUpload = async (files: FileList | File[]) => {
     if (!activeProjectId) return;
@@ -163,18 +188,30 @@ export default function Library() {
     setEditingId(null);
   };
 
-  const toggleSelect = (id: string) => {
-    setSelectedIconIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const toggleSelect = (id: string, index: number, e: React.MouseEvent) => {
+    if (e.shiftKey && lastSelectedIndex.current !== null) {
+      const start = Math.min(lastSelectedIndex.current, index);
+      const end = Math.max(lastSelectedIndex.current, index);
+      const newSelected = new Set(selectedIconIds);
+      for (let i = start; i <= end; i++) {
+        newSelected.add(filteredIcons[i].id);
+      }
+      setSelectedIconIds(newSelected);
+    } else {
+      setSelectedIconIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      lastSelectedIndex.current = index;
+    }
   };
 
   const selectAll = () => {
     if (selectedIconIds.size === filteredIcons.length) {
       setSelectedIconIds(new Set());
+      lastSelectedIndex.current = null;
     } else {
       setSelectedIconIds(new Set(filteredIcons.map((i) => i.id)));
     }
@@ -197,6 +234,7 @@ export default function Library() {
       loaded: prev.loaded - selectedIconIds.size,
     } : null);
     setSelectedIconIds(new Set());
+    lastSelectedIndex.current = null;
   };
 
   const handleDeleteProject = async (p: Project) => {
@@ -222,6 +260,213 @@ export default function Library() {
       loaded: prev.loaded - 1,
     } : null);
     setContextMenu(null);
+  };
+
+  const getGlobalIndex = (pageIndex: number) => {
+    return (currentPage - 1) * ICONS_PER_PAGE + pageIndex;
+  };
+
+  const handleDragStart = (e: React.DragEvent, icon: IconItem, index: number) => {
+    e.stopPropagation();
+    const idsToDrag = selectedIconIds.has(icon.id) && selectedIconIds.size > 1
+      ? selectedIconIds
+      : new Set([icon.id]);
+
+    setDraggedIds(idsToDrag);
+    setIsDragging(true);
+    lastSelectedIndex.current = index;
+
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', JSON.stringify([...idsToDrag]));
+
+    if (e.currentTarget instanceof HTMLElement) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      e.dataTransfer.setDragImage(e.currentTarget, rect.width / 2, rect.height / 2);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent, index: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    setDragOverIndex(index);
+    setDragOverPage(null);
+  };
+
+  const handleDragOverPage = (e: React.DragEvent, page: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverPage(page);
+  };
+
+  const handleDragLeave = () => {
+    setDragOverIndex(null);
+    setDragOverPage(null);
+  };
+
+  const handleDragEnd = () => {
+    setDraggedIds(new Set());
+    setIsDragging(false);
+    setDragOverIndex(null);
+    setDragOverPage(null);
+  };
+
+  const handleDrop = (e: React.DragEvent, dropIndex: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (!activeProjectId || draggedIds.size === 0) {
+      handleDragEnd();
+      return;
+    }
+
+    const globalDropIndex = getGlobalIndex(dropIndex);
+    const allIcons = searchQuery.trim() ? filteredIcons : projectIcons;
+    const draggedIdList = [...draggedIds];
+
+    const isSearchMode = !!searchQuery.trim();
+    const workingList = [...allIcons];
+
+    const draggedItems: IconItem[] = [];
+    const filteredList = workingList.filter((item) => {
+      if (draggedIdList.includes(item.id)) {
+        draggedItems.push(item);
+        return false;
+      }
+      return true;
+    });
+
+    let insertIndex = globalDropIndex;
+    const draggedGlobalIndices = draggedIdList
+      .map((id) => workingList.findIndex((i) => i.id === id))
+      .filter((i) => i >= 0)
+      .sort((a, b) => a - b);
+
+    const countBefore = draggedGlobalIndices.filter((i) => i < globalDropIndex).length;
+    insertIndex = Math.max(0, globalDropIndex - countBefore);
+
+    const reordered = [
+      ...filteredList.slice(0, insertIndex),
+      ...draggedItems,
+      ...filteredList.slice(insertIndex),
+    ];
+
+    if (isSearchMode) {
+      const reorderedIds = reordered.map((i) => i.id);
+      const searchSet = new Set(reorderedIds);
+      const rest = projectIcons.filter((i) => !searchSet.has(i.id));
+      const finalOrder = [...reordered, ...rest];
+      setProjectIcons(finalOrder);
+      reorderProjectIcons(activeProjectId, finalOrder.map((i) => i.id));
+    } else {
+      setProjectIcons(reordered);
+      reorderProjectIcons(activeProjectId, reordered.map((i) => i.id));
+    }
+
+    toast.showSuccess(`已重新排列 ${draggedIdList.length} 个图标`);
+    handleDragEnd();
+  };
+
+  const renderPagination = () => {
+    if (filteredIcons.length <= ICONS_PER_PAGE) return null;
+
+    const pages = [];
+    const maxVisible = 5;
+    let startPage = Math.max(1, currentPage - Math.floor(maxVisible / 2));
+    const endPage = Math.min(totalPages, startPage + maxVisible - 1);
+    if (endPage - startPage + 1 < maxVisible) {
+      startPage = Math.max(1, endPage - maxVisible + 1);
+    }
+
+    for (let i = startPage; i <= endPage; i++) {
+      pages.push(i);
+    }
+
+    return (
+      <div className="flex items-center justify-center gap-1 pt-4 border-t border-ink-700/50 mt-4">
+        <button
+          onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+          disabled={currentPage === 1}
+          className={cn(
+            'w-8 h-8 rounded-md flex items-center justify-center transition-all',
+            currentPage === 1 ? 'text-slate-600 cursor-not-allowed' : 'text-slate-400 hover:bg-ink-700 hover:text-neon-cyan'
+          )}
+          onDragOver={(e) => handleDragOverPage(e, Math.max(1, currentPage - 1))}
+          onDragLeave={handleDragLeave}
+          onDrop={(e) => { e.preventDefault(); handleDrop(e, 0); }}
+        >
+          <ChevronLeft className="w-4 h-4" />
+        </button>
+        {startPage > 1 && (
+          <>
+            <button
+              onClick={() => setCurrentPage(1)}
+              className={cn(
+                'w-8 h-8 rounded-md flex items-center justify-center text-sm transition-all',
+                currentPage === 1 ? 'bg-neon-cyan text-ink-950' : 'text-slate-400 hover:bg-ink-700 hover:text-neon-cyan',
+                dragOverPage === 1 && isDragging && 'ring-2 ring-neon-cyan/50 bg-neon-cyan/10'
+              )}
+              onDragOver={(e) => handleDragOverPage(e, 1)}
+              onDragLeave={handleDragLeave}
+              onDrop={(e) => { e.preventDefault(); setCurrentPage(1); }}
+            >
+              1
+            </button>
+            {startPage > 2 && <span className="text-slate-600 px-1">...</span>}
+          </>
+        )}
+        {pages.map((page) => (
+          <button
+            key={page}
+            onClick={() => setCurrentPage(page)}
+            className={cn(
+              'w-8 h-8 rounded-md flex items-center justify-center text-sm transition-all',
+              currentPage === page ? 'bg-neon-cyan text-ink-950' : 'text-slate-400 hover:bg-ink-700 hover:text-neon-cyan',
+              dragOverPage === page && isDragging && 'ring-2 ring-neon-cyan/50 bg-neon-cyan/10'
+            )}
+            onDragOver={(e) => handleDragOverPage(e, page)}
+            onDragLeave={handleDragLeave}
+            onDrop={(e) => { e.preventDefault(); setCurrentPage(page); }}
+          >
+            {page}
+          </button>
+        ))}
+        {endPage < totalPages && (
+          <>
+            {endPage < totalPages - 1 && <span className="text-slate-600 px-1">...</span>}
+            <button
+              onClick={() => setCurrentPage(totalPages)}
+              className={cn(
+                'w-8 h-8 rounded-md flex items-center justify-center text-sm transition-all',
+                currentPage === totalPages ? 'bg-neon-cyan text-ink-950' : 'text-slate-400 hover:bg-ink-700 hover:text-neon-cyan',
+                dragOverPage === totalPages && isDragging && 'ring-2 ring-neon-cyan/50 bg-neon-cyan/10'
+              )}
+              onDragOver={(e) => handleDragOverPage(e, totalPages)}
+              onDragLeave={handleDragLeave}
+              onDrop={(e) => { e.preventDefault(); setCurrentPage(totalPages); }}
+            >
+              {totalPages}
+            </button>
+          </>
+        )}
+        <button
+          onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+          disabled={currentPage === totalPages}
+          className={cn(
+            'w-8 h-8 rounded-md flex items-center justify-center transition-all',
+            currentPage === totalPages ? 'text-slate-600 cursor-not-allowed' : 'text-slate-400 hover:bg-ink-700 hover:text-neon-cyan'
+          )}
+          onDragOver={(e) => handleDragOverPage(e, Math.min(totalPages, currentPage + 1))}
+          onDragLeave={handleDragLeave}
+          onDrop={(e) => { e.preventDefault(); handleDrop(e, 0); }}
+        >
+          <ChevronRight className="w-4 h-4" />
+        </button>
+        <span className="ml-3 text-xs text-slate-500">
+          共 {filteredIcons.length} 个，第 {currentPage}/{totalPages} 页
+        </span>
+      </div>
+    );
   };
 
   const renderContentArea = () => {
@@ -296,51 +541,102 @@ export default function Library() {
     }
 
     return (
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8 gap-3">
-        {filteredIcons.map((icon) => (
-          <div
-            key={icon.id}
-            onContextMenu={(e) => handleIconContext(e, icon)}
-            onClick={() => toggleSelect(icon.id)}
-            className={cn(
-              'group relative bg-ink-800/50 border rounded-lg overflow-hidden cursor-pointer transition-all',
-              selectedIconIds.has(icon.id)
-                ? 'border-neon-cyan ring-1 ring-neon-cyan/50 shadow-glow-cyan'
-                : 'border-ink-600 hover:border-ink-500'
-            )}
-          >
-            {selectedIconIds.has(icon.id) && (
-              <div className="absolute top-2 left-2 z-10 w-5 h-5 rounded bg-neon-cyan flex items-center justify-center">
-                <Check className="w-3 h-3 text-ink-950" />
+      <div ref={scrollContainerRef} className="flex flex-col h-full">
+        <div
+          className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8 gap-3"
+          onDragOver={(e) => { e.preventDefault(); }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) {
+              setDragOverIndex(null);
+              setDragOverPage(null);
+            }
+          }}
+          onDrop={(e) => {
+            if (dragOverIndex === null) {
+              handleDrop(e, currentPageIcons.length);
+            }
+          }}
+        >
+          {currentPageIcons.map((icon, pageIndex) => {
+            const isDragged = draggedIds.has(icon.id);
+            const isDropTarget = dragOverIndex === pageIndex;
+            const isBeforeDropTarget = dragOverIndex !== null && pageIndex === dragOverIndex && dragOverIndex > 0;
+
+            return (
+              <div key={icon.id}>
+                {isDropTarget && pageIndex === 0 && (
+                  <div className="h-1.5 rounded-full bg-neon-cyan shadow-glow-cyan mb-2 animate-pulse" />
+                )}
+                <div
+                  draggable
+                  onDragStart={(e) => handleDragStart(e, icon, pageIndex)}
+                  onDragOver={(e) => handleDragOver(e, pageIndex)}
+                  onDragLeave={handleDragLeave}
+                  onDrop={(e) => handleDrop(e, pageIndex)}
+                  onDragEnd={handleDragEnd}
+                  onContextMenu={(e) => handleIconContext(e, icon)}
+                  onClick={(e) => toggleSelect(icon.id, getGlobalIndex(pageIndex), e)}
+                  className={cn(
+                    'group relative bg-ink-800/50 border rounded-lg overflow-hidden cursor-grab active:cursor-grabbing transition-all duration-200',
+                    selectedIconIds.has(icon.id)
+                      ? 'border-neon-cyan ring-1 ring-neon-cyan/50 shadow-glow-cyan'
+                      : 'border-ink-600 hover:border-ink-500',
+                    isDragged && 'opacity-40 scale-95',
+                    isDropTarget && 'ring-2 ring-neon-cyan border-neon-cyan bg-neon-cyan/5',
+                    isDragging && !isDragged && !isDropTarget && 'transition-none'
+                  )}
+                >
+                  <div className={cn(
+                    'absolute top-2 left-2 z-10 opacity-0 group-hover:opacity-100 transition-opacity cursor-grab active:cursor-grabbing',
+                    selectedIconIds.has(icon.id) && 'opacity-100'
+                  )}>
+                    <GripVertical className="w-4 h-4 text-slate-400" />
+                  </div>
+                  {selectedIconIds.has(icon.id) && (
+                    <div className="absolute top-2 left-7 z-10 w-5 h-5 rounded bg-neon-cyan flex items-center justify-center">
+                      <Check className="w-3 h-3 text-ink-950" />
+                    </div>
+                  )}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (confirm(`删除图标 "${icon.name}"?`)) {
+                        handleRemoveSingle(icon.id);
+                      }
+                    }}
+                    className="absolute top-2 right-2 z-10 w-5 h-5 rounded bg-ink-900/80 opacity-0 group-hover:opacity-100 hover:bg-rose-600 transition-all flex items-center justify-center"
+                  >
+                    <X className="w-3 h-3 text-white" />
+                  </button>
+                  <div className="aspect-square checkerboard p-3 flex items-center justify-center">
+                    <img
+                      src={icon.dataUrl}
+                      alt={icon.name}
+                      className={cn(
+                        'max-w-full max-h-full object-contain pointer-events-none transition-transform',
+                        isDragged && 'scale-90'
+                      )}
+                      draggable={false}
+                    />
+                  </div>
+                  <div className="px-2.5 py-2 bg-ink-900/50 border-t border-ink-700/30">
+                    <div className="text-[11px] text-slate-300 truncate font-mono">{icon.name}</div>
+                    <div className="text-[10px] text-slate-500 font-mono mt-0.5">
+                      {icon.width}×{icon.height}
+                    </div>
+                  </div>
+                  {isBeforeDropTarget && pageIndex > 0 && (
+                    <div className="absolute top-0 left-0 right-0 h-1.5 bg-neon-cyan rounded-t-lg animate-pulse" />
+                  )}
+                </div>
+                {isDropTarget && pageIndex > 0 && (
+                  <div className="h-1.5 rounded-full bg-neon-cyan shadow-glow-cyan mt-2 animate-pulse" />
+                )}
               </div>
-            )}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                if (confirm(`删除图标 "${icon.name}"?`)) {
-                  handleRemoveSingle(icon.id);
-                }
-              }}
-              className="absolute top-2 right-2 z-10 w-5 h-5 rounded bg-ink-900/80 opacity-0 group-hover:opacity-100 hover:bg-rose-600 transition-all flex items-center justify-center"
-            >
-              <X className="w-3 h-3 text-white" />
-            </button>
-            <div className="aspect-square checkerboard p-3 flex items-center justify-center">
-              <img
-                src={icon.dataUrl}
-                alt={icon.name}
-                className="max-w-full max-h-full object-contain pointer-events-none"
-                draggable={false}
-              />
-            </div>
-            <div className="px-2.5 py-2 bg-ink-900/50 border-t border-ink-700/30">
-              <div className="text-[11px] text-slate-300 truncate font-mono">{icon.name}</div>
-              <div className="text-[10px] text-slate-500 font-mono mt-0.5">
-                {icon.width}×{icon.height}
-              </div>
-            </div>
-          </div>
-        ))}
+            );
+          })}
+        </div>
+        {renderPagination()}
       </div>
     );
   };
@@ -351,7 +647,7 @@ export default function Library() {
         <div>
           <h2 className="text-xl font-bold text-white">图标库管理</h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            按项目分组管理图标，随时追加并重新生成精灵图
+            按项目分组管理图标，支持拖拽排序、Shift 批量选择，随时追加并重新生成精灵图
           </p>
         </div>
         <div className="flex items-center gap-2">
